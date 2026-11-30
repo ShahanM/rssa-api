@@ -1,7 +1,5 @@
 """Router for managing study components in the admin API."""
 
-import csv
-import io
 import math
 import uuid
 from functools import reduce
@@ -10,7 +8,6 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from rssa_storage.shared import RepoQueryOptions
-from starlette.responses import StreamingResponse
 
 from rssa_api.auth.security import (
     get_auth0_authenticated_user,
@@ -25,15 +22,6 @@ from rssa_api.data.schemas.base_schemas import (
     PreviewSchema,
     ReorderPayloadSchema,
     SortDir,
-)
-from rssa_api.data.schemas.export_schemas import (
-    ExportStudy,
-    ParticipantExplicitInteractionsSchema,
-    ParticipantExportSchema,
-    ParticipantFeedbackSchema,
-    flatten_participant_feedback,
-    flatten_participant_for_csv,
-    flatten_participant_interactions,
 )
 from rssa_api.data.schemas.participant_schemas import ParticipantAuditRead
 from rssa_api.data.schemas.study_components import (
@@ -58,9 +46,9 @@ from rssa_api.data.services.dependencies import (
     StudyStepServiceDep,
 )
 from rssa_api.data.services.study_components import StudyParticipantServiceDep
-from rssa_api.data.utility import generate_code_from_uuid
 
 from ...docs import ADMIN_STUDIES_TAG
+from .data_exports import router as export_router
 
 logging = structlog.getLogger()
 
@@ -71,6 +59,7 @@ router = APIRouter(
 )
 
 
+# Study Level Endpoints
 @router.get('')
 @router.get(
     '/',
@@ -268,6 +257,7 @@ async def delete_study(
     await study_service.delete(study_id)
 
 
+# Study Step Level Endpoints
 @router.get('/{study_id}/steps')
 @router.get(
     '/{study_id}/steps/',
@@ -319,6 +309,52 @@ async def create_study_step(
     return OrderedListItem.model_validate(step_in_db)
 
 
+@router.patch('/{study_id}/steps/reorder')
+@router.patch('/{study_id}/steps/reorder/', status_code=204)
+async def reorder_study_steps(
+    study_id: uuid.UUID,
+    payload: list[ReorderPayloadSchema],
+    step_service: StudyStepServiceDep,
+    study_service: StudyServiceDep,
+    user: Annotated[Auth0UserSchema, Depends(get_auth0_authenticated_user)],
+    current_user: Annotated[UserSchema, Depends(get_current_user)],
+) -> None:
+    """Reorder study steps."""
+    is_super_admin = 'admin:all' in user.permissions
+    if not is_super_admin:
+        has_access = await study_service.check_study_access(study_id, current_user.id, min_role='editor')
+        if not has_access:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Study not found.')
+
+    steps_map = {item.id: item.order_position for item in payload}
+    await step_service.reorder_items(study_id, steps_map)
+
+
+@router.get('/{study_id}/steps/validate')
+@router.get(
+    '/{study_id}/steps/validate/',
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary='Check if a step path is unique within a study',
+    description="""Verifies that a proposed path for a study step is unique within the study.""",
+    response_description="""HTTP 204 No Content on success.""",
+)
+async def validate_step_path_uniqueness(
+    study_id: uuid.UUID,
+    path: str,
+    step_service: StudyStepServiceDep,
+    exclude_step_id: uuid.UUID | None = None,
+) -> None:
+    """Check if a step path is unique within a study."""
+    validated = await step_service.validate_step_path_uniqueness(study_id, path, exclude_step_id)
+
+    if not validated:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail='This path is already in use for this study.',
+        )
+
+
+# Study Conditions Level Endpoints
 @router.get('/{study_id}/conditions')
 @router.get(
     '/{study_id}/conditions/',
@@ -373,51 +409,7 @@ async def create_study_condition(
     return StudyConditionRead.model_validate(condition)
 
 
-@router.patch('/{study_id}/steps/reorder')
-@router.patch('/{study_id}/steps/reorder/', status_code=204)
-async def reorder_study_steps(
-    study_id: uuid.UUID,
-    payload: list[ReorderPayloadSchema],
-    step_service: StudyStepServiceDep,
-    study_service: StudyServiceDep,
-    user: Annotated[Auth0UserSchema, Depends(get_auth0_authenticated_user)],
-    current_user: Annotated[UserSchema, Depends(get_current_user)],
-) -> None:
-    """Reorder study steps."""
-    is_super_admin = 'admin:all' in user.permissions
-    if not is_super_admin:
-        has_access = await study_service.check_study_access(study_id, current_user.id, min_role='editor')
-        if not has_access:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Study not found.')
-
-    steps_map = {item.id: item.order_position for item in payload}
-    await step_service.reorder_items(study_id, steps_map)
-
-
-@router.get('/{study_id}/steps/validate')
-@router.get(
-    '/{study_id}/steps/validate/',
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary='Check if a step path is unique within a study',
-    description="""Verifies that a proposed path for a study step is unique within the study.""",
-    response_description="""HTTP 204 No Content on success.""",
-)
-async def validate_step_path_uniqueness(
-    study_id: uuid.UUID,
-    path: str,
-    step_service: StudyStepServiceDep,
-    exclude_step_id: uuid.UUID | None = None,
-) -> None:
-    """Check if a step path is unique within a study."""
-    validated = await step_service.validate_step_path_uniqueness(study_id, path, exclude_step_id)
-
-    if not validated:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail='This path is already in use for this study.',
-        )
-
-
+# API Keys Endpoints
 @router.post('/{study_id}/apikeys')
 @router.post(
     '/{study_id}/apikeys/',
@@ -465,6 +457,7 @@ async def get_api_keys(
     return keys
 
 
+# Authorization Endpoints
 @router.get('/{study_id}/authorizations')
 @router.get(
     '/{study_id}/authorizations/',
@@ -539,37 +532,34 @@ async def remove_study_authorization(
     await study_service.remove_study_authorization(study_id, user_id)
 
 
+# Participant Data
 @router.get('/{study_id}/participants')
 @router.get('/{study_id}/participants/', response_model=PaginatedResponse[ParticipantAuditRead])
 async def get_study_participants(
     study_id: uuid.UUID,
-    # start_datetime: datetime,
-    _: Annotated[Auth0UserSchema, Depends(require_permissions('admin:all'))],
+    _: Annotated[Auth0UserSchema, Depends(require_permissions('admin:all', 'read:participants'))],
     participant_service: StudyParticipantServiceDep,
     page_index: int = Query(0, ge=0, description='The page number to retrieve (0-indexed)'),
     page_size: int = Query(10, ge=1, le=100, description='The number of items per page'),
     sort_by: str | None = Query(None, description='The field to sort by.'),
     sort_dir: SortDir | None = Query(None, description='The direction to sort (asc or desc)'),
     search: str | None = Query(None, description='A search term to filter results by name or description'),
-    is_verified: bool | None = None,
-    # status: str = Query(default='completed'),
+    filter_verified: bool = True,
+    is_completed: bool = True,
+    hide_discarded: bool = True,
 ):
-    # status = 'completed'
-    # status = 'active'
-    status = ['completed', 'active']
-    options = RepoQueryOptions(
-        filters={'current_status': status, 'discarded': False},
-    )
+    options = RepoQueryOptions(filters={'discarded': not hide_discarded})
     offset = page_index * page_size
-    if is_verified is not None:
-        options.filters['is_verified'] = is_verified
+
+    if filter_verified:
+        options.filters['is_verified'] = not filter_verified
+    if is_completed:
+        options.filters['current_status'] = ['completed']
 
     if not sort_by:
         sort_by = 'created_at'
-    sorting = sort_dir.value if sort_dir else None
+    sorting = sort_dir.value if sort_dir else 'desc'
     options.search_text = search
-    if sorting is None:
-        sorting = 'desc'
     participants = await participant_service.get_all(
         ParticipantAuditRead,
         owner_id=study_id,
@@ -590,189 +580,11 @@ async def get_study_participants(
 @router.get('/{study_id}/demographics/summary/')
 async def get_demographic_summary(
     study_id: uuid.UUID,
-    _: Annotated[Auth0UserSchema, Depends(require_permissions('admin:all'))],
+    _: Annotated[Auth0UserSchema, Depends(require_permissions('admin:all', 'read:participants'))],
     participant_service: StudyParticipantServiceDep,
 ):
     summary = await participant_service.get_study_demographic_summary(study_id)
     return summary
 
 
-@router.get('/{study_id}/export/survey/')
-async def export_study_data(
-    study_id: uuid.UUID,
-    participant_service: StudyParticipantServiceDep,
-    study_service: StudyServiceDep,
-):
-    study = await study_service.get(study_id, ExportStudy)
-    options = RepoQueryOptions(filters={'current_status': 'completed', 'discarded': False, 'is_verified': True})
-    participants: list[ParticipantExportSchema] = await participant_service.get_all(
-        schema=ParticipantExportSchema,
-        owner_id=study_id,
-        options=options,
-    )
-
-    if not participants:
-        raise HTTPException(status_code=404, detail='No data found for this study.')
-
-    header_mapping: dict[str, str] = {}
-
-    construct_registry: dict[str, str] = {}
-    used_acronyms: set[str] = set()
-    item_counters: dict[str, int] = {}
-    flat_data = [
-        flatten_participant_for_csv(p, header_mapping, construct_registry, used_acronyms, item_counters)
-        for p in participants
-    ]
-    base_headers = ['Participant_ID', 'Status', 'Condition']
-    final_fieldnames = base_headers + list(header_mapping.values())
-
-    for short_code in header_mapping.values():
-        if not short_code.startswith('achk_'):
-            final_fieldnames.append(f'{short_code}_wlabel')
-        final_fieldnames.append(short_code)
-
-    label_row = {
-        'Participant_ID': 'De-identified Hash',
-        'Status': 'Participant Status',
-        'Condition': 'Assigned Study Condition',
-    }
-    for full_text, short_code in header_mapping.items():
-        if short_code.startswith('achk_'):
-            label_row[short_code] = full_text
-        else:
-            label_row[f'{short_code}_wlabel'] = f'{full_text} (Text)'
-            label_row[short_code] = f'{full_text} (Value)'
-
-    def iter_csv():
-        output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=final_fieldnames)
-
-        writer.writeheader()
-        yield output.getvalue()
-        output.seek(0)
-        output.truncate(0)
-
-        writer.writerow(label_row)
-        yield output.getvalue()
-        output.seek(0)
-        output.truncate(0)
-
-        for row in flat_data:
-            writer.writerow(row)
-            yield output.getvalue()
-            output.seek(0)
-            output.truncate(0)
-
-    study_name = generate_code_from_uuid(study_id, 4)
-    if study:
-        study_name = study.name.replace(' ', '_')
-    return StreamingResponse(
-        iter_csv(),
-        media_type='text/csv',
-        headers={'Content-Disposition': f'attachment; filename=study_{study_name}_export.csv'},
-    )
-
-
-@router.get('/{study_id}/export/exp-interacts/')
-async def export_explicit_interactions(
-    study_id: uuid.UUID,
-    participant_service: StudyParticipantServiceDep,
-    study_service: StudyServiceDep,
-):
-    study = await study_service.get(study_id, ExportStudy)
-    options = RepoQueryOptions(filters={'current_status': 'completed', 'discarded': False, 'is_verified': True})
-    participants: list[ParticipantExplicitInteractionsSchema] = await participant_service.get_all(
-        schema=ParticipantExplicitInteractionsSchema,
-        owner_id=study_id,
-        options=options,
-    )
-
-    if not participants:
-        raise HTTPException(status_code=404, detail='No data found for this study.')
-
-    flat_data = [flatten_participant_interactions(p) for p in participants]
-
-    base_headers = ['Participant_ID', 'Status', 'Condition']
-    dynamic_headers = set()
-
-    for row in flat_data:
-        for key in row.keys():
-            if key not in base_headers:
-                dynamic_headers.add(key)
-
-    final_fieldnames = base_headers + sorted(dynamic_headers)
-
-    def iter_tsv():
-        output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=final_fieldnames, delimiter='\t')
-
-        writer.writeheader()
-        yield output.getvalue()
-        output.seek(0)
-        output.truncate(0)
-
-        for row in flat_data:
-            writer.writerow({col: row.get(col, '') for col in final_fieldnames})
-            yield output.getvalue()
-            output.seek(0)
-            output.truncate(0)
-
-    study_name = study.name.replace(' ', '_') if study else generate_code_from_uuid(study_id, 4)
-    return StreamingResponse(
-        iter_tsv(),
-        media_type='text/tab-separated-values',
-        headers={'Content-Disposition': f'attachment; filename=study_{study_name}_interactions.tsv'},
-    )
-
-
-@router.get('/{study_id}/export/feedback/')
-async def export_feedback(
-    study_id: uuid.UUID,
-    participant_service: StudyParticipantServiceDep,
-    study_service: StudyServiceDep,
-):
-    study = await study_service.get(study_id, ExportStudy)
-    options = RepoQueryOptions(filters={'current_status': 'completed', 'discarded': False, 'is_verified': True})
-    participants: list[ParticipantFeedbackSchema] = await participant_service.get_all(
-        schema=ParticipantFeedbackSchema,
-        owner_id=study_id,
-        options=options,
-    )
-
-    if not participants:
-        raise HTTPException(status_code=404, detail='No data found for this study.')
-
-    flat_data = [flatten_participant_feedback(p) for p in participants]
-
-    base_headers = ['Participant_ID', 'Status', 'Condition']
-    dynamic_headers = set()
-
-    for row in flat_data:
-        for key in row.keys():
-            if key not in base_headers:
-                dynamic_headers.add(key)
-
-    sorted_feedback_headers = sorted(dynamic_headers, key=lambda x: int(x.split('_')[1]))
-    final_fieldnames = base_headers + sorted_feedback_headers
-
-    def iter_tsv():
-        output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=final_fieldnames, delimiter='\t')
-
-        writer.writeheader()
-        yield output.getvalue()
-        output.seek(0)
-        output.truncate(0)
-
-        for row in flat_data:
-            writer.writerow({col: row.get(col, '') for col in final_fieldnames})
-            yield output.getvalue()
-            output.seek(0)
-            output.truncate(0)
-
-    study_name = study.name.replace(' ', '_') if study else generate_code_from_uuid(study_id, 4)
-    return StreamingResponse(
-        iter_tsv(),
-        media_type='text/tab-separated-values',
-        headers={'Content-Disposition': f'attachment; filename=study_{study_name}_feedback.tsv'},
-    )
+router.include_router(export_router, prefix='/{study_id}')

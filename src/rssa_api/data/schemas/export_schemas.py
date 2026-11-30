@@ -1,4 +1,6 @@
+import json
 import uuid
+from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
@@ -7,55 +9,35 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 from rssa_api.data.utility import generate_code_from_uuid
 
 
-class ExportStudy(BaseModel):
-    name: str
-
+class ExportBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class ExportStudyCondition(BaseModel):
+class IdMixin(ExportBase):
+    id: uuid.UUID
+
+
+class ExportStudyComponentBase(ExportBase):
     name: str
 
-    model_config = ConfigDict(from_attributes=True)
 
-
-class ExportStudyStep(BaseModel):
-    name: str
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class ExportSurveyConstruct(BaseModel):
-    name: str
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class ExportSurveyItem(BaseModel):
+class ExportSurveyItem(ExportBase):
     text: str
     is_negative: bool
 
-    model_config = ConfigDict(from_attributes=True)
 
-
-class ExportSurveyScaleLevel(BaseModel):
+class ExportSurveyScaleLevel(ExportBase):
     label: str
     value: int
 
-    model_config = ConfigDict(from_attributes=True)
 
-
-class StudyAttentionCheckMinimalRead(BaseModel):
+class StudyAttentionCheckMinimalRead(ExportBase):
     expected_survey_scale_level_id: uuid.UUID
 
-    model_config = ConfigDict(from_attributes=True)
 
-
-class ExportParticipantAttentionCheckResponse(BaseModel):
+class ExportParticipantAttentionCheckResponse(ExportBase):
     responded_survey_scale_level_id: uuid.UUID | None = Field(exclude=True, repr=False)
     study_attention_check: StudyAttentionCheckMinimalRead = Field(exclude=True, repr=False)
-
-    model_config = ConfigDict(from_attributes=True)
 
     @computed_field
     def passed_attention(self) -> bool:
@@ -64,28 +46,13 @@ class ExportParticipantAttentionCheckResponse(BaseModel):
         return self.responded_survey_scale_level_id == self.study_attention_check.expected_survey_scale_level_id
 
 
-class ExportParticipantSurveyResponse(BaseModel):
+class ExportParticipantSurveyResponse(ExportBase):
     """Triggers joinedload() for the 1-to-1 context lookups."""
 
-    study_step: ExportStudyStep
-    survey_construct: ExportSurveyConstruct
+    study_step: ExportStudyComponentBase
+    survey_construct: ExportStudyComponentBase
     survey_item: ExportSurveyItem | None = None
     survey_scale_level: ExportSurveyScaleLevel | None = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class ParticipantExportSchema(BaseModel):
-    """The root schema passed to the dynamic repository loader."""
-
-    id: uuid.UUID
-    current_status: str
-    study_condition: ExportStudyCondition
-
-    survey_responses: list[ExportParticipantSurveyResponse] = Field(default_factory=list)
-    attention_check_responses: list[ExportParticipantAttentionCheckResponse] = Field(default_factory=list)
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class DynamicPayload(BaseModel):
@@ -97,36 +64,52 @@ class DynamicPayload(BaseModel):
     model_config = {'extra': 'allow'}
 
 
-class ExportParticipantStudyInteraction(BaseModel):
+class ExportParticipantStudyInteraction(ExportBase):
     context_tag: str = Field(exclude=True, repr=False)
     created_at: datetime = Field(exclude=True, repr=False)
     payload_json: dict[str, Any]
-    model_config = ConfigDict(from_attributes=True)
 
 
-class ParticipantExplicitInteractionsSchema(BaseModel):
-    """The root schema passed to the dynamic repository loader for the interaction data."""
+class ExportParticipantFeedback(ExportBase):
+    response_text: str
+
+
+class ExportParticipantDemographic(ExportBase):
+    age_range: str | None = None
+    gender: str | None = None
+    gender_other: str | None = None
+    race: str | None = None
+    race_other: str | None = None
+    education: str | None = None
+    country: str | None = None
+    state_region: str | None = None
+    urbanicity: str | None = None
+
+
+class ParticipantExportBase(ExportBase):
+    """The root schema for all the participant data exports."""
 
     id: uuid.UUID
     current_status: str
-    study_condition: ExportStudyCondition
+    study_condition: ExportStudyComponentBase
+    is_flagged: bool
 
+
+class ParticipantSurveyResponseSchema(ParticipantExportBase):
+    survey_responses: list[ExportParticipantSurveyResponse] = Field(default_factory=list)
+    attention_check_responses: list[ExportParticipantAttentionCheckResponse] = Field(default_factory=list)
+
+
+class ParticipantExplicitInteractionsSchema(ParticipantExportBase):
     activity_responses: list[ExportParticipantStudyInteraction] = Field(default_factory=list)
 
-    model_config = ConfigDict(from_attributes=True)
 
-
-class ExportParticipantFeedback(BaseModel):
-    response_text: str
-    model_config = ConfigDict(from_attributes=True)
-
-
-class ParticipantFeedbackSchema(BaseModel):
-    id: uuid.UUID
-    current_status: str
-    study_condition: ExportStudyCondition
+class ParticipantFeedbackSchema(ParticipantExportBase):
     freeform_responses: list[ExportParticipantFeedback]
-    model_config = ConfigDict(from_attributes=True)
+
+
+class ParticipantDemographicSchema(ParticipantExportBase):
+    demographics: list[ExportParticipantDemographic]
 
 
 def _build_base_acronym(construct_name: str) -> str:
@@ -176,22 +159,26 @@ def _get_or_create_shortcode(
     return shortcode
 
 
+def _get_flat_row_meta(p: ParticipantExportBase):
+    return {
+        'Participant_ID': generate_code_from_uuid(p.id),
+        'Status': p.current_status,
+        'Condition': p.study_condition.name if p.study_condition else 'None',
+        'Flagged': p.is_flagged,
+    }
+
+
 def flatten_participant_for_csv(
-    p: ParticipantExportSchema,
+    p: ParticipantSurveyResponseSchema,
     header_mapping: dict[str, str],
     construct_registry: dict[str, str],
     used_acronyms: set[str],
     item_counters: dict[str, int],
 ) -> dict[str, str]:
     """Pivots participant survey data into a flat CSV row format."""
-    flat_row = {
-        'Participant_ID': generate_code_from_uuid(p.id),
-        'Status': p.current_status,
-        'Condition': p.study_condition.name if p.study_condition else 'None',
-    }
+    flat_row = _get_flat_row_meta(p)
 
     for resp in p.survey_responses:
-        step_name = resp.study_step.name
         step_name = resp.study_step.name
         construct_name = resp.survey_construct.name
 
@@ -224,38 +211,121 @@ def flatten_participant_for_csv(
     return flat_row
 
 
+def _aggegrate_interactions(interactions_data: list[ExportParticipantStudyInteraction]) -> dict[str, list]:
+    aggregated: dict[str, list] = defaultdict(list)
+
+    def _collect(data: dict) -> None:
+        for key, value in data.items():
+            if key == 'extra' or value is None:
+                continue
+            if isinstance(value, list):
+                aggregated[key].extend(value)
+            else:
+                aggregated[key].append(value)
+
+    for interaction in interactions_data:
+        payload = interaction.payload_json or {}
+        extra = payload.get('extra')
+
+        # Collect from extra and top-level without overwriting either
+        if isinstance(extra, dict):
+            _collect(extra)
+        _collect(payload)
+
+    return aggregated
+
+
 def flatten_participant_interactions(p: ParticipantExplicitInteractionsSchema) -> dict[str, str]:
-    """Pivots participant interaction data into a flat row format."""
-    flat_row = {
-        'Participant_ID': generate_code_from_uuid(p.id),
-        'Status': p.current_status,
-        'Condition': p.study_condition.name if p.study_condition else 'None',
-    }
+    """Aggregates all top-level and extra interaction fields into fixed columns."""
+    flat_row = _get_flat_row_meta(p)
     sorted_interactions = sorted(p.activity_responses, key=lambda x: x.created_at)
-    for i, interaction in enumerate(sorted_interactions):
-        payload_data = interaction.payload_json.copy()
 
-        extra_fields = payload_data.pop('extra', {})
-        if isinstance(extra_fields, dict):
-            payload_data.update(extra_fields)
+    aggregated = _aggegrate_interactions(sorted_interactions)
 
-        for key, value in payload_data.items():
-            col_name = f'{key}_{i}'
-            flat_row[col_name] = str(value) if value is not None else ''
+    for key, values in aggregated.items():
+        if not values:
+            continue
+
+        # Sort any list of timestamped objects
+        if all(isinstance(v, dict) and 'timestamp' in v for v in values):
+            values.sort(key=lambda x: x['timestamp'])
+
+        # Keep single scalar values (like experiment_condition) as plain strings;
+        # serialize everything else as valid JSON
+        if len(values) == 1 and not isinstance(values[0], (dict, list)):
+            flat_row[key] = str(values[0])
+        else:
+            flat_row[key] = json.dumps(values)
 
     return flat_row
 
 
 def flatten_participant_feedback(p: ParticipantFeedbackSchema) -> dict[str, str]:
     """Pivots participant feedback data into a flat row format."""
-    flat_row = {
-        'Participant_ID': generate_code_from_uuid(p.id),
-        'Status': p.current_status,
-        'Condition': p.study_condition.name if p.study_condition else 'None',
-    }
+    flat_row = _get_flat_row_meta(p)
 
     for i, response in enumerate(p.freeform_responses):
         col_name = f'feedback_{i}'
         flat_row[col_name] = response.response_text or ''
 
     return flat_row
+
+
+def flatten_participant_demographic(p: ParticipantDemographicSchema) -> dict[str, str]:
+    """Pivots participant demographic data into a flat row format."""
+    flat_row = _get_flat_row_meta(p)
+
+    # This is an accidental db design where the model is stored as a 1-to-many instead of a 1-to-1
+    flat_row.update(p.demographics[0].model_dump())
+
+    return flat_row
+
+
+class ParticipantTelemetrySchema(BaseModel):
+    participant_id: uuid.UUID
+    session_id: uuid.UUID
+    study_id: uuid.UUID
+
+    event_type: str
+    item_id: uuid.UUID | None = None
+    event_data: dict[str, Any]
+
+    client_timestamp: datetime = Field(exclude=True, repr=False)
+    server_timestamp: datetime = Field(repr=False)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+def group_telemetry_by_participant(
+    events: list[ParticipantTelemetrySchema],
+) -> list[dict[str, Any]]:
+    """Groups telemetry events under anonymized participant IDs, sorted chronologically."""
+    grouped: dict[str, list[ParticipantTelemetrySchema]] = defaultdict(list)
+
+    for event in events:
+        p_code = generate_code_from_uuid(event.participant_id)
+        grouped[p_code].append(event)
+
+    result = []
+    for p_code, p_events in grouped.items():
+        # Access server_timestamp directly since Field(exclude=True) only affects model_dump()
+        p_events.sort(key=lambda e: e.server_timestamp)
+
+        history = [
+            {
+                'Session_ID': generate_code_from_uuid(e.session_id),
+                'Event_Type': e.event_type,
+                'Item_ID': generate_code_from_uuid(e.item_id) if e.item_id else None,
+                'Event_Data': e.event_data,
+            }
+            for e in p_events
+        ]
+
+        result.append(
+            {
+                'Participant_ID': p_code,
+                'History': history,
+            }
+        )
+
+    return result

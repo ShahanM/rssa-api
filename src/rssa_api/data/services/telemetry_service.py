@@ -17,7 +17,7 @@ class TelemetryService(BaseService[ParticipantTelemetry, TelemetryRepo]):
 
     def __init__(self, repository: TelemetryRepo):
         """Initialization code! Why do I need to document this?"""
-        self.repository = repository
+        self.repo = repository
 
     async def process_batch(
         self, participant_id: uuid.UUID, session_id: uuid.UUID, study_id: uuid.UUID, payload: TelemetryBatchPayload
@@ -36,7 +36,7 @@ class TelemetryService(BaseService[ParticipantTelemetry, TelemetryRepo]):
             for event in payload.events
         ]
 
-        await self.repository.create_all(instances)
+        await self.repo.create_all(instances)
 
 
 TelemetryServiceDep = Annotated[

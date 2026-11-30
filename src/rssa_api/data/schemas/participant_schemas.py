@@ -125,6 +125,7 @@ class ParticipantAuditRead(DBMixin, StudyParentMixin, AuditMixin, DisplayNameMix
     attention_check_responses: list[ParticipantAttentionCheckResponseAudit] = []
     is_verified: bool
     discarded: bool
+    is_flagged: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -154,5 +155,6 @@ class ParticipantAuditDetailRead(ParticipantAuditRead):
 class ParticipantUpdate(BaseModel):
     is_verified: bool | None = None
     discarded: bool | None = None
+    is_flagged: bool | None = None
 
     model_config = ConfigDict(extra='forbid')

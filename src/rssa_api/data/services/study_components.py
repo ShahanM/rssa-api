@@ -394,7 +394,7 @@ class StudyParticipantService(BaseScopedService[StudyParticipant, StudyParticipa
         summary = {}
 
         for field in fields_to_aggregate:
-            rows = await self.demographics_repo.get_aggregate_distribution(study_id, field)
+            rows = await self.demographics_repo.get_aggregate_distribution(study_id, field, True)
 
             summary[field] = {(row.category if row.category else 'Unknown'): row.count for row in rows}
 
