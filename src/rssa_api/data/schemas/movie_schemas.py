@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, computed_field, model_validator
 
@@ -180,3 +181,36 @@ class ImdbReviewsPayloadSchema(BaseModel):
 
     imdb_id: str
     reviews: list[ReviewItem]
+
+
+class MovieValidationSource(DBMixin):
+    """Internal schema for loading movie metadata + LLM texts via MovieService."""
+
+    movielens_id: str
+    title: str
+    year: int | None = None
+    genre: str | None = None
+    tmdb_poster: str | None = None
+    recommendations_text: RecommendationTextRead | None = None
+
+
+class MovieValidationItem(BaseModel):
+    """Single trial payload sent to the study frontend."""
+
+    movie_id: uuid.UUID
+    movielens_id: str
+    title: str
+    year: int | None = None
+    genre: str | None = None
+    tmdb_poster: str | None = None
+    tier: int
+    tone: Literal['formal', 'informal']
+    description_text: str
+
+
+class ValidationMovieAssignment(BaseModel):
+    """A single movie-tone assignment for a validation trial."""
+
+    movie_id: uuid.UUID
+    tier: int  # 1-indexed (1 = Head ... 5 = Long-Tail)
+    tone: Literal['formal', 'informal']
