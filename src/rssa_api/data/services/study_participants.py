@@ -26,6 +26,7 @@ from rssa_storage.shared import RepoQueryOptions
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from rssa_api.data.schemas.movie_schemas import ValidationMovieAssignment
 from rssa_api.data.schemas.participant_response_schemas import FeedbackBaseSchema
 from rssa_api.data.schemas.participant_schemas import StudyParticipantCreate
 from rssa_api.data.services.base_service import BaseService
@@ -171,6 +172,49 @@ class StudyParticipantMovieSessionService(
                 study_participant_id=participant_id, assigned_list_id=random_list.id
             )
             await self.repo.create(new_participant_sess)
+
+    async def get_validation_movie_assignments(
+        self, participant_id: uuid.UUID
+    ) -> list[ValidationMovieAssignment] | None:
+        """Deterministically sample 1 formal + 1 informal movie per tier for a participant."""
+        participant_session = await self.repo.find_one(
+            options=RepoQueryOptions(
+                filters={'study_participant_id': participant_id},
+                load_columns=['assigned_list_id'],
+            )
+        )
+        if not participant_session:
+            return None
+
+        shuffled_list = await self.shuffled_movie_repo.find_one(
+            options=RepoQueryOptions(
+                ids=[participant_session.assigned_list_id],
+                load_columns=['movie_ids', 'tier_sample_sizes'],
+            )
+        )
+        if not shuffled_list or not shuffled_list.tier_sample_sizes:
+            return None
+
+        # Deterministic per participant so page reloads / resumes return the exact same 10 items
+        rng = random.Random(participant_id.int)
+        assignments: list[ValidationMovieAssignment] = []
+
+        cursor = 0
+        for tier_idx, tier_size in enumerate(shuffled_list.tier_sample_sizes, start=1):
+            tier_movies = shuffled_list.movie_ids[cursor : cursor + tier_size]
+            cursor += tier_size
+
+            if len(tier_movies) < 2:
+                raise ValueError(f'Tier {tier_idx} has fewer than 2 movies; cannot pick a formal/informal pair.')
+
+            # rng.sample guarantees two distinct movies from this tier
+            formal_id, informal_id = rng.sample(tier_movies, 2)
+            assignments.append(ValidationMovieAssignment(movie_id=formal_id, tier=tier_idx, tone='formal'))
+            assignments.append(ValidationMovieAssignment(movie_id=informal_id, tier=tier_idx, tone='informal'))
+
+        # Randomize presentation order so tones and tiers are interleaved
+        rng.shuffle(assignments)
+        return assignments
 
 
 class FeedbackService(BaseService[Feedback, FeedbackRepository]):

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import ClassVar, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from .base_schemas import (
     AuditMixin,
@@ -526,6 +526,7 @@ class ShuffledMovieListCreate(EmptyStringToNoneMixin):
         'Stratified Chunking RC',
         'Stratified Chunking AvgRatingLD',
         'Stratified Chunking AvgRatingBA',
+        'Stratified Tier Sampling',
         'Random',
     ] = 'A-Res'
 
@@ -541,7 +542,7 @@ class ShuffledMovieListCreate(EmptyStringToNoneMixin):
     temporal_discounting: bool | None = None
     base_year: int | None = None
     decay_rate: float | None = None
-    include_genre_in_stratification: bool
+    include_genre_in_stratification: bool | None = None
     popular_threshold: float | None = None
     popular_per_page: float | None = None
     popular_growth_rate: float | None = None
@@ -549,6 +550,43 @@ class ShuffledMovieListCreate(EmptyStringToNoneMixin):
     genre_bucket_size: int | None = None
     genre_repr_per_page: float | None = None
     active_anchor_limit: int | None = None
+
+    tier_sample_sizes: list[int] | None = Field(default=None)
+    tier_cutoffs: list[float] | None = Field(default=None)
+
+    @model_validator(mode='after')
+    def validate_tier_sampling(self) -> 'ShuffledMovieListCreate':
+        if self.strategy != 'Stratified Tier Sampling':
+            self.tier_sample_sized = None
+            self.tier_cutoffs = None
+            return self
+
+        if not self.tier_sample_sizes or any(n < 1 for n in self.tier_sample_sizes):
+            raise ValueError('tier_sample_sizes must be a non-empty list of positive integers.')
+
+        if self.tier_cutoffs:
+            expected_cutoffs = len(self.tier_sample_sizes) - 1
+            if len(self.tier_cutoffs) != expected_cutoffs:
+                raise ValueError(
+                    f'Expected {expected_cutoffs} tier_cutoffs for {len(self.tier_sample_sizes)} tiers, '
+                    f'got {len(self.tier_cutoffs)}.'
+                )
+            if not all(0.0 < c < 1.0 for c in self.tier_cutoffs) or self.tier_cutoffs != sorted(set(self.tier_cutoffs)):
+                raise ValueError('tier_cutoffs must be strictly increasing floats between 0 and 1.')
+        self.page_size = None
+        self.temporal_discounting = None
+        self.base_year = None
+        self.decay_rate = None
+        self.include_genre_in_stratification = None
+        self.popular_threshold = None
+        self.popular_per_page = None
+        self.popular_growth_rate = None
+        self.initial_popular_schedue = None
+        self.genre_bucket_size = None
+        self.genre_repr_per_page = None
+        self.active_anchor_limit = None
+
+        return self
 
 
 class ShuffledMovieList(DBMixin):
@@ -583,7 +621,7 @@ class StudyConfigSchema(BaseModel):
 
 
 class StudyDataSubset(DBMixin):
-    dataset_subset: str
+    dataset_subset: str | None = None
 
 
 class ResumePayloadSchema(BaseModel):

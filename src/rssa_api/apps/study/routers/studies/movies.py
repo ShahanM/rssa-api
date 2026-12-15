@@ -13,6 +13,8 @@ from rssa_api.data.schemas.movie_schemas import (
     MovieSchema,
     MovieSearchRequest,
     MovieSearchResponse,
+    MovieValidationItem,
+    MovieValidationSource,
 )
 from rssa_api.data.schemas.participant_schemas import StudyParticipantRead
 from rssa_api.data.services.dependencies import MovieServiceDep, StudyParticipantMovieSessionServiceDep
@@ -90,3 +92,41 @@ async def search_movie(
         near_matches = prefix_matches + near_matches
 
     return near_matches
+
+
+@router.get('/validation', response_model=list[MovieValidationItem])
+async def get_validation_movies(
+    movie_service: MovieServiceDep,
+    session_service: StudyParticipantMovieSessionServiceDep,
+    id_token: Annotated[dict[str, uuid.UUID], Depends(validate_study_participant)],
+):
+    """Get the 10 tier-balanced movie-tone pairs assigned to the current participant."""
+    assignments = await session_service.get_validation_movie_assignments(id_token['sub'])
+    if assignments is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Could not find a valid session.')
+
+    movie_ids = [a.movie_id for a in assignments]
+    movies = await movie_service.get_movies_from_ids(MovieValidationSource, movie_ids)
+    movie_map = {m.id: m for m in movies}
+
+    payload: list[MovieValidationItem] = []
+    for assignment in assignments:
+        movie = movie_map.get(assignment.movie_id)
+        if not movie or not movie.recommendations_text:
+            continue
+
+        text = movie.recommendations_text.formal if assignment.tone == 'formal' else movie.recommendations_text.informal
+        payload.append(
+            MovieValidationItem(
+                movie_id=movie.id,
+                title=movie.title,
+                year=movie.year,
+                genre=movie.genre,
+                tmdb_poster=movie.tmdb_poster,
+                tier=assignment.tier,
+                tone=assignment.tone,
+                description_text=text or '',
+            )
+        )
+
+    return payload

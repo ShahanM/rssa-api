@@ -154,6 +154,13 @@ class PreShuffledMovieService(BaseService[PreShuffledMovieList, PreShuffledMovie
                 config_payload.get('initial_popular_schedue', [0, 0]),
                 rng=local_rng,
             )
+        elif strategy == 'Stratified Tier Sampling':
+            shuffled_ids = self._sample_popularity_tiers(
+                movie_data,
+                tier_sample_sizes=config_payload.get('tier_sample_sizes') or [40, 40, 40, 40, 40],
+                tier_cutoffs=config_payload.get('tier_cutoffs'),
+                rng=local_rng,
+            )
         elif strategy == 'Stratified Chunking AvgRatingLD':
             sorted_movies = sorted(
                 movie_data, key=lambda x: x.get('average_rating', 0) * math.log1p(x.get('rate_count', 0))
@@ -205,6 +212,47 @@ class PreShuffledMovieService(BaseService[PreShuffledMovieList, PreShuffledMovie
         )
 
         await self.repo.create(preshuffled_list)
+
+    def _sample_popularity_tiers(
+        self,
+        movie_data: list[dict],
+        tier_sample_sizes: list[int],
+        tier_cutoffs: list[float] | None,
+        rng: random.Random,
+    ) -> list[uuid.UUID]:
+        """Bucket movies into k popularity tiers by rate_count and sample per tier."""
+        k = len(tier_sample_sizes)
+        if k == 0 or any(n < 1 for n in tier_sample_sizes):
+            raise ValueError('tier_sample_sizes must contain at least one positive integer.')
+
+        # Default to equal-width quantiles (e.g., [0.2, 0.4, 0.6, 0.8] for k=5)
+        cutoffs = tier_cutoffs if tier_cutoffs else [i / k for i in range(1, k)]
+
+        if len(cutoffs) != k - 1:
+            raise ValueError(f'Expected {k - 1} cutoffs for {k} tiers, got {len(cutoffs)}.')
+        if not all(0.0 < c < 1.0 for c in cutoffs) or cutoffs != sorted(set(cutoffs)):
+            raise ValueError('tier_cutoffs must be strictly increasing values between 0 and 1.')
+
+        sorted_movies = sorted(movie_data, key=lambda x: x.get('rate_count', 0), reverse=True)
+        n_items = len(sorted_movies)
+
+        boundaries = [0, *(int(n_items * c) for c in cutoffs), n_items]
+
+        sampled_ids: list[uuid.UUID] = []
+        for tier_idx, sample_size in enumerate(tier_sample_sizes):
+            start, end = boundaries[tier_idx], boundaries[tier_idx + 1]
+            bucket = [m['id'] for m in sorted_movies[start:end]]
+
+            if len(bucket) < sample_size:
+                raise ValueError(
+                    f'Tier {tier_idx + 1} (rank {start}–{end}) has only {len(bucket)} movies; '
+                    f'cannot sample {sample_size}.'
+                )
+
+            sampled_ids.extend(rng.sample(bucket, sample_size))
+
+        rng.shuffle(sampled_ids)
+        return sampled_ids
 
     def _shuffle_incremental_stratified_chunking(
         self,
