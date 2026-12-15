@@ -119,6 +119,7 @@ async def get_validation_movies(
         payload.append(
             MovieValidationItem(
                 movie_id=movie.id,
+                movielens_id=movie.movielens_id,
                 title=movie.title,
                 year=movie.year,
                 genre=movie.genre,
