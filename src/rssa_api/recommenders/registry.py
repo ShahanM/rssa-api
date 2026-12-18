@@ -2,8 +2,7 @@ import os
 from dataclasses import dataclass
 
 from rssa_api.data.schemas.movie_schemas import (
-    AdvisorMovieFormalRead,
-    AdvisorMovieInformalRead,
+    AdvisorMovieRead,
     ERSMovieSchema,
     MovieDetailSchema,
     MovieSchema,
@@ -33,7 +32,7 @@ SCHEMA_REGISTRY = {
     'standard_emotion': ((ERSMovieSchema,), 'movielens_id'),
     'detailed': ((MovieDetailSchema,), 'movielens_id'),
     'community_advisors': (
-        {'formal': (AdvisorMovieFormalRead, MovieSchema), 'informal': (AdvisorMovieInformalRead, MovieSchema)},
+        {'formal': (AdvisorMovieRead, MovieSchema), 'informal': (AdvisorMovieRead, MovieSchema)},
         'movielens_id',
     ),  # Advisors don't need full details
     'community_comparison': ((MovieSchema,), 'movielens_id'),  # PrefViz doesn't need full details
