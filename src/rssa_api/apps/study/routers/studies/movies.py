@@ -114,8 +114,13 @@ async def get_validation_movies(
         movie = movie_map.get(assignment.movie_id)
         if not movie or not movie.recommendations_text:
             continue
+        matched_text = next(
+            (rt.text for rt in movie.recommendations_text if rt.tone == assignment.tone and rt.lang == 'en-US'),
+            None,
+        )
+        if not matched_text:
+            continue
 
-        text = movie.recommendations_text.formal if assignment.tone == 'formal' else movie.recommendations_text.informal
         payload.append(
             MovieValidationItem(
                 movie_id=movie.id,
@@ -126,7 +131,7 @@ async def get_validation_movies(
                 tmdb_poster=movie.tmdb_poster,
                 tier=assignment.tier,
                 tone=assignment.tone,
-                description_text=text or '',
+                description_text=matched_text,
             )
         )
 

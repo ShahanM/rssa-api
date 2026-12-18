@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, computed_field, model_validator
+from pydantic import BaseModel, model_validator
 
 from rssa_api.data.schemas.base_schemas import DBMixin
 
@@ -109,38 +109,13 @@ class ERSMovieSchema(MovieSchema):
 
 class RecommendationTextRead(DBMixin):
     movie_id: uuid.UUID
-    formal: str | None = None
-    informal: str | None = None
-
-
-class RecommendationTextFormalRead(DBMixin):
-    formal: str | None = None
-
-
-class RecommendationTextInformalRead(DBMixin):
-    informal: str | None = None
+    text: str
+    tone: str
+    lang: str = 'en-US'
 
 
 class AdvisorMovieRead(MovieSchema):
-    recommendations_text: RecommendationTextRead | None = None
-
-
-class AdvisorMovieFormalRead(MovieSchema):
-    recommendations_text: RecommendationTextFormalRead
-
-    @computed_field
-    @property
-    def advisor_suggestion(self) -> str:
-        return self.recommendations_text.formal or ''
-
-
-class AdvisorMovieInformalRead(MovieSchema):
-    recommendations_text: RecommendationTextInformalRead
-
-    @computed_field
-    @property
-    def advisor_suggestion(self) -> str:
-        return self.recommendations_text.informal or ''
+    text: RecommendationTextRead | None = None
 
 
 class MovieSearchRequest(BaseModel):
@@ -191,7 +166,7 @@ class MovieValidationSource(DBMixin):
     year: int | None = None
     genre: str | None = None
     tmdb_poster: str | None = None
-    recommendations_text: RecommendationTextRead | None = None
+    recommendations_text: list[RecommendationTextRead] = []
 
 
 class MovieValidationItem(BaseModel):

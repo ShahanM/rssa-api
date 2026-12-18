@@ -1840,8 +1840,8 @@ dev = [
 
 [[package]]
 name = "rssa-storage"
-version = "0.2.0"
-source = { git = "https://github.com/ShahanM/rssa-storage#08228b0a27d7769965a7a8b3ba1d7ccb93e11c52" }
+version = "0.2.2"
+source = { git = "https://github.com/ShahanM/rssa-storage#e7970da74bfcc5de30103440dbfcbb35ad8692bf" }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
